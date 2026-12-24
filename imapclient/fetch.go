@@ -790,7 +790,7 @@ func (c *Client) handleFetch(seqNum uint32) error {
 				return dec.Err()
 			}
 
-			bodyStruct, err := readBody(dec, &c.options)
+			bodyStruct, err := readBody(dec, 0, &c.options)
 			if err != nil {
 				return err
 			}
@@ -944,7 +944,15 @@ func parseMsgIDList(s string) ([]string, error) {
 	return h.MsgIDList("In-Reply-To")
 }
 
-func readBody(dec *imapwire.Decoder, options *Options) (imap.BodyStructure, error) {
+// maxBodyDepth limits the nesting of a body structure. Each level is a
+// recursive call, so an endless one would overflow the stack, which a program
+// cannot recover from.
+const maxBodyDepth = 1000
+
+func readBody(dec *imapwire.Decoder, depth int, options *Options) (imap.BodyStructure, error) {
+	if depth >= maxBodyDepth {
+		return nil, fmt.Errorf("body structure exceeds the maximum depth of %v", maxBodyDepth)
+	}
 	if !dec.ExpectSpecial('(') {
 		return nil, dec.Err()
 	}
@@ -957,10 +965,10 @@ func readBody(dec *imapwire.Decoder, options *Options) (imap.BodyStructure, erro
 	)
 	if dec.String(&mediaType) {
 		token = "body-type-1part"
-		bs, err = readBodyType1part(dec, mediaType, options)
+		bs, err = readBodyType1part(dec, mediaType, depth, options)
 	} else {
 		token = "body-type-mpart"
-		bs, err = readBodyTypeMpart(dec, options)
+		bs, err = readBodyTypeMpart(dec, depth, options)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("in %v: %w", token, err)
@@ -979,7 +987,7 @@ func readBody(dec *imapwire.Decoder, options *Options) (imap.BodyStructure, erro
 	return bs, nil
 }
 
-func readBodyType1part(dec *imapwire.Decoder, typ string, options *Options) (*imap.BodyStructureSinglePart, error) {
+func readBodyType1part(dec *imapwire.Decoder, typ string, depth int, options *Options) (*imap.BodyStructureSinglePart, error) {
 	bs := imap.BodyStructureSinglePart{Type: typ}
 
 	if !dec.ExpectSP() || !dec.ExpectString(&bs.Subtype) || !dec.ExpectSP() {
@@ -1024,7 +1032,7 @@ func readBodyType1part(dec *imapwire.Decoder, typ string, options *Options) (*im
 			return nil, dec.Err()
 		}
 
-		msg.BodyStructure, err = readBody(dec, options)
+		msg.BodyStructure, err = readBody(dec, depth+1, options)
 		if err != nil {
 			return nil, err
 		}
@@ -1097,11 +1105,11 @@ func readBodyExt1part(dec *imapwire.Decoder, options *Options) (*imap.BodyStruct
 	return &ext, nil
 }
 
-func readBodyTypeMpart(dec *imapwire.Decoder, options *Options) (*imap.BodyStructureMultiPart, error) {
+func readBodyTypeMpart(dec *imapwire.Decoder, depth int, options *Options) (*imap.BodyStructureMultiPart, error) {
 	var bs imap.BodyStructureMultiPart
 
 	for {
-		child, err := readBody(dec, options)
+		child, err := readBody(dec, depth+1, options)
 		if err != nil {
 			return nil, err
 		}
